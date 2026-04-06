@@ -1,0 +1,97 @@
+# =============================================================================
+# ArgoCD Applications — Platform Engineering Lab
+# =============================================================================
+# These Application CRDs tell ArgoCD what to deploy and where.
+# Apply with: kubectl apply -f this-file.yaml
+# =============================================================================
+
+# ── Cluster Config (namespaces, RBAC, network policies) ────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cluster-config
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: git://192.168.56.10/gitops-repo.git
+    targetRevision: master
+    path: cluster-config
+    directory:
+      recurse: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+
+---
+# ── Claims Processor — Dev ─────────────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: claims-processor-dev
+  namespace: argocd
+spec:
+  project: apps
+  source:
+    repoURL: git://192.168.56.10/gitops-repo.git
+    targetRevision: master
+    path: apps/claims-processor/overlays/dev
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: dev
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+
+---
+# ── Claims Processor — Staging ─────────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: claims-processor-staging
+  namespace: argocd
+spec:
+  project: apps
+  source:
+    repoURL: git://192.168.56.10/gitops-repo.git
+    targetRevision: master
+    path: apps/claims-processor/overlays/staging
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: staging
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+
+---
+# ── Claims Processor — Production ──────────────────────────────────────────
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: claims-processor-production
+  namespace: argocd
+spec:
+  project: apps
+  source:
+    repoURL: git://192.168.56.10/gitops-repo.git
+    targetRevision: master
+    path: apps/claims-processor/overlays/production
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: production
+  syncPolicy:
+    # Production requires manual sync — no automated block
+    syncOptions:
+      - CreateNamespace=true

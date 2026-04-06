@@ -1,0 +1,114 @@
+# =============================================================================
+# ArgoCD Helm Values — Platform Engineering Lab
+# =============================================================================
+# These values configure ArgoCD for a local lab environment.
+# For production, you'd add HA, SSO, and more restrictive RBAC.
+
+global:
+  # Use the k3d cluster domain
+  domain: argocd.localhost
+
+# ── Server Configuration ───────────────────────────────────────────────────
+server:
+  # Disable TLS on the server side (k3d handles it via ingress)
+  extraArgs:
+    - --insecure
+
+  service:
+    type: ClusterIP
+
+  # Resource limits for lab environment
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# ── Repo Server ────────────────────────────────────────────────────────────
+repoServer:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# ── Application Controller ─────────────────────────────────────────────────
+controller:
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # How often ArgoCD checks for drift (seconds)
+  # In production this might be 180; lab uses 30 for faster feedback
+  args:
+    appResyncPeriod: "30"
+
+# ── Redis ──────────────────────────────────────────────────────────────────
+redis:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
+# ── Application Set Controller ─────────────────────────────────────────────
+applicationSet:
+  enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+# ── Notifications (disabled for lab) ───────────────────────────────────────
+notifications:
+  enabled: false
+
+# ── Dex (SSO — disabled for lab) ───────────────────────────────────────────
+dex:
+  enabled: false
+
+# ── Config ─────────────────────────────────────────────────────────────────
+configs:
+  # Known hosts for Git SSH (add your GitLab here in real setup)
+  ssh:
+    extraHosts: ""
+
+  # Repository credentials (for private repos)
+  repositories: {}
+
+  # Resource customizations
+  cm:
+    # Allow ArgoCD to manage itself
+    application.instanceLabelKey: argocd.argoproj.io/instance
+
+    # Health checks for custom resources
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Healthy"
+      hs.message = ""
+      if obj.status ~= nil then
+        if obj.status.health ~= nil then
+          hs.status = obj.status.health.status
+          if obj.status.health.message ~= nil then
+            hs.message = obj.status.health.message
+          end
+        end
+      end
+      return hs
+
+  params:
+    # Enable server-side diff for better performance
+    server.enable.gzip: true

@@ -1,0 +1,48 @@
+# =============================================================================
+# Kyverno ClusterPolicy: Require resource requests and limits
+# =============================================================================
+# WHY: Without resource limits, a single misbehaving pod can consume
+# all node resources and starve other workloads. Without requests,
+# the scheduler can't make intelligent placement decisions.
+# =============================================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-resource-limits
+  annotations:
+    policies.kyverno.io/title: Require Resource Requests and Limits
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/description: >-
+      All containers must set CPU and memory requests and limits
+      in application namespaces.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: check-resource-requests-and-limits
+      match:
+        any:
+          - resources:
+              kinds:
+                - Deployment
+                - StatefulSet
+              namespaces:
+                - dev
+                - staging
+                - production
+      validate:
+        message: >-
+          Container '{{request.object.spec.template.spec.containers[].name}}'
+          must set resources.requests and resources.limits for both cpu and memory.
+        pattern:
+          spec:
+            template:
+              spec:
+                containers:
+                  - resources:
+                      requests:
+                        cpu: "?*"
+                        memory: "?*"
+                      limits:
+                        cpu: "?*"
+                        memory: "?*"

@@ -1,0 +1,371 @@
+# =============================================================================
+# TeamCity Project Setup — Ansible Playbook
+# =============================================================================
+# Automates the full TeamCity first-time setup:
+#   1. Wait for TeamCity to be ready
+#   2. Accept license & create admin account
+#   3. Authorize the build agent
+#   4. Init git repo for sample app
+#   5. Create project with Versioned Settings (Kotlin DSL)
+#
+# Usage:
+#   cd 09-ansible
+#   ansible-playbook -i inventory.ini playbooks/setup-teamcity-project.yaml
+# =============================================================================
+---
+- name: Initialize Git repo on TeamCity VM
+  hosts: teamcity
+  become: true
+  tasks:
+    - name: Install git
+      apt:
+        name: git
+        state: present
+        update_cache: false
+
+    - name: Check if git repo already initialized
+      stat:
+        path: "{{ sample_app_path }}/.git"
+      register: git_dir
+
+    - name: Initialize git repo for sample app
+      shell: |
+        cd {{ sample_app_path }}
+        git init
+        git config user.email "platform@lab.local"
+        git config user.name "Platform Lab"
+        git add .
+        git commit -m "Initial commit — Python Flask claims-processor"
+      args:
+        creates: "{{ sample_app_path }}/.git"
+      become_user: vagrant
+      when: not git_dir.stat.exists
+
+- name: Configure TeamCity server
+  hosts: teamcity
+  gather_facts: false
+  tasks:
+    # ── Step 0: Handle first-time startup wizard ───────────────────────────
+    # TeamCity 2025.x requires completing a maintenance wizard (first-start
+    # confirmation → database selection → license acceptance) before the
+    # REST API becomes available. This shell task automates the wizard via
+    # the /mnt maintenance endpoints, handling any entry stage.
+    - name: Wait for TeamCity HTTP to be reachable
+      uri:
+        url: "{{ teamcity_url }}/mnt"
+        method: GET
+        follow_redirects: none
+        status_code: [200, 302, 503]
+      register: tc_http
+      retries: 30
+      delay: 10
+      until: tc_http.status in [200, 302, 503]
+
+    - name: Complete TeamCity first-time setup wizard
+      shell: |
+        TC_URL="{{ teamcity_url }}"
+        COOKIES="/tmp/tc-wizard-cookies"
+        TIMEOUT=900
+        ELAPSED=0
+
+        get_stage() {
+          curl -s "$TC_URL/mnt" 2>/dev/null | grep -oP 'Stage: \K\S+' || echo "READY"
+        }
+
+        get_cookie() {
+          rm -f "$COOKIES"
+          curl -s -c "$COOKIES" "$TC_URL/mnt" > /dev/null 2>&1
+        }
+
+        STAGE=$(get_stage)
+        echo "Initial stage: $STAGE"
+
+        while [ "$STAGE" != "READY" ] && [ $ELAPSED -lt $TIMEOUT ]; do
+          case "$STAGE" in
+            FIRST_START_SCREEN)
+              echo "[$ELAPSED s] Confirming first start..."
+              get_cookie
+              curl -s -c "$COOKIES" -b "$COOKIES" -X POST "$TC_URL/mnt/do/goNewInstallation" -d "restore=false" 2>/dev/null
+              ;;
+            DB_SETTINGS_SCREEN)
+              echo "[$ELAPSED s] Selecting Internal (HSQLDB) database..."
+              get_cookie
+              curl -s -c "$COOKIES" -b "$COOKIES" -X POST "$TC_URL/mnt/do/goNewDatabase" -d "dbType=HSQLDB2" 2>/dev/null
+              ;;
+            LICENSE_AGREEMENT_SCREEN)
+              echo "[$ELAPSED s] Accepting license agreement..."
+              get_cookie
+              curl -s -c "$COOKIES" -b "$COOKIES" -X POST "$TC_URL/mnt/do/acceptLicenseAgreement" 2>/dev/null
+              ;;
+            *)
+              # Intermediate stages: PROCESS_DATA_DIR_SELECTED_BY_USER,
+              # APPLICATION_STARTING, etc. — just wait.
+              echo "[$ELAPSED s] Waiting... (stage=$STAGE)"
+              ;;
+          esac
+          sleep 10
+          ELAPSED=$((ELAPSED + 10))
+          STAGE=$(get_stage)
+        done
+
+        echo "Final stage: $STAGE (${ELAPSED}s elapsed)"
+        [ "$STAGE" = "READY" ] || [ $ELAPSED -lt $TIMEOUT ]
+      args:
+        executable: /bin/bash
+      register: wizard_result
+      changed_when: >
+        'Confirming' in wizard_result.stdout or
+        'Selecting' in wizard_result.stdout or
+        'Accepting' in wizard_result.stdout
+
+    - name: Show wizard result
+      debug:
+        msg: "{{ wizard_result.stdout_lines }}"
+
+    # ── Step 1: Wait for TeamCity to be ready ──────────────────────────────
+    - name: Wait for TeamCity to start
+      uri:
+        url: "{{ teamcity_url }}/app/rest/server"
+        method: GET
+        headers:
+          Accept: "application/json"
+        status_code: [200, 401, 403]
+      register: tc_health
+      retries: 60
+      delay: 10
+      until: tc_health.status in [200, 401, 403]
+
+    # ── Step 2: Accept license agreement ───────────────────────────────────
+    - name: Check if setup is required (no authentication token needed during first run)
+      uri:
+        url: "{{ teamcity_url }}/app/rest/server"
+        method: GET
+        headers:
+          Accept: "application/json"
+        status_code: [200, 401, 403]
+      register: server_check
+
+    - name: Get super-user authentication token from server logs
+      shell: >
+        docker logs teamcity-server 2>&1
+        | grep -oP 'Super user authentication token: \K[0-9]+'
+        | tail -1
+      register: super_token
+      changed_when: false
+      retries: 12
+      delay: 10
+      until: super_token.stdout | length > 0
+      become: true
+
+    - name: Set token fact
+      set_fact:
+        tc_token: "{{ super_token.stdout }}"
+        tc_basic_auth: "Basic {{ (':' + super_token.stdout) | b64encode }}"
+
+    - name: Debug token
+      debug:
+        msg: "Super-user token: '{{ tc_token }}' | Auth header: '{{ tc_basic_auth }}'"
+
+    - name: Accept license agreement
+      uri:
+        url: "{{ teamcity_url }}/showAgreement.html"
+        method: POST
+        headers:
+          Content-Type: "application/x-www-form-urlencoded"
+          Authorization: "{{ tc_basic_auth }}"
+        body: "accept=true"
+        status_code: [200, 302]
+        follow_redirects: none
+      register: license_result
+
+    # ── Step 3: Create admin user ──────────────────────────────────────────
+    - name: Check if admin user exists
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/users/username:{{ teamcity_admin_user }}"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: [200, 404]
+      register: admin_check
+
+    - name: Create admin user
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/users"
+        method: POST
+        headers:
+          Accept: "application/json"
+          Content-Type: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        body_format: json
+        body:
+          username: "{{ teamcity_admin_user }}"
+          password: "{{ teamcity_admin_password }}"
+          roles:
+            role:
+              - roleId: "SYSTEM_ADMIN"
+                scope: "g"
+        status_code: [200, 201]
+      when: admin_check.status == 404
+
+    # ── Step 4: Authorize build agent ──────────────────────────────────────
+    - name: Wait for build agent to connect
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/agents?locator=connected:true,authorized:any"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: 200
+      register: agents_result
+      retries: 30
+      delay: 10
+      until: (agents_result.json.count | default(0)) | int > 0
+
+    - name: Get unauthorized agents
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/agents?locator=authorized:false"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: 200
+      register: unauth_agents
+      when: agent_authorize
+
+    - name: Authorize each agent
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/agents/id:{{ item.id }}/authorized"
+        method: PUT
+        headers:
+          Accept: "text/plain"
+          Content-Type: "text/plain"
+          Authorization: "{{ tc_basic_auth }}"
+        body: "true"
+        status_code: [200]
+      loop: "{{ unauth_agents.json.agent | default([]) }}"
+      when:
+        - agent_authorize
+        - unauth_agents.json.agent is defined
+
+    # ── Step 5: Create project ─────────────────────────────────────────────
+    - name: Check if project exists
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/projects/id:{{ project_id }}"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: [200, 404]
+      register: project_check
+
+    - name: Create project
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/projects"
+        method: POST
+        headers:
+          Accept: "application/json"
+          Content-Type: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        body_format: json
+        body:
+          name: "{{ project_name }}"
+          id: "{{ project_id }}"
+          parentProject:
+            locator: "id:_Root"
+        status_code: [200, 201]
+      when: project_check.status == 404
+
+    # ── Step 6: Create VCS root ────────────────────────────────────────────
+    - name: Check if VCS root exists
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/vcs-roots/id:{{ project_id }}_{{ vcs_root_name | regex_replace('-', '') }}"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: [200, 404]
+      register: vcs_check
+
+    - name: Create VCS root (local git repo)
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/vcs-roots"
+        method: POST
+        headers:
+          Accept: "application/json"
+          Content-Type: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        body_format: json
+        body:
+          id: "{{ project_id }}_{{ vcs_root_name | regex_replace('-', '') }}"
+          name: "{{ vcs_root_name }}"
+          vcsName: "jetbrains.git"
+          project:
+            id: "{{ project_id }}"
+          properties:
+            property:
+              - name: "url"
+                value: "{{ vcs_root_url }}"
+              - name: "branch"
+                value: "refs/heads/master"
+              - name: "authMethod"
+                value: "ANONYMOUS"
+        status_code: [200, 201]
+      when: vcs_check.status == 404
+
+    # ── Step 7: Enable Versioned Settings (Kotlin DSL) ─────────────────────
+    # NOTE: The /versionedSettings/config PUT endpoint is the correct API for
+    # configuring versioned settings. The /projectFeatures POST approach does
+    # NOT properly set the format to Kotlin or the build settings mode.
+    # The importDecision=importFromVCS tells TeamCity to compile the existing
+    # settings.kts from VCS rather than committing current (empty) XML settings.
+    - name: Check current versioned settings config
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/projects/id:{{ project_id }}/versionedSettings/config"
+        method: GET
+        headers:
+          Accept: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        status_code: [200]
+      register: versioned_settings_config
+
+    - name: Enable Versioned Settings with Kotlin DSL (import from VCS)
+      uri:
+        url: "{{ teamcity_url }}/httpAuth/app/rest/projects/id:{{ project_id }}/versionedSettings/config"
+        method: PUT
+        headers:
+          Accept: "application/json"
+          Content-Type: "application/json"
+          Authorization: "{{ tc_basic_auth }}"
+        body_format: json
+        body:
+          format: "kotlin"
+          vcsRootId: "{{ project_id }}_{{ vcs_root_name | regex_replace('-', '') }}"
+          buildSettingsMode: "useFromVCS"
+          synchronizationMode: "enabled"
+          showSettingsChanges: true
+          storeSecureValuesOutsideVcs: true
+          allowUIEditing: true
+          applyChangesInDependenciesAndVcsSettings: false
+          importDecision: "importFromVCS"
+        status_code: [200]
+      when: versioned_settings_config.json.format | default('') != 'kotlin'
+
+    # ── Summary ────────────────────────────────────────────────────────────
+    - name: Display setup summary
+      debug:
+        msg: |
+          ╔══════════════════════════════════════════════════════════════╗
+          ║               TeamCity Setup Complete!                      ║
+          ╠══════════════════════════════════════════════════════════════╣
+          ║  URL:      {{ teamcity_url }}
+          ║  User:     {{ teamcity_admin_user }}
+          ║  Password: {{ teamcity_admin_password }}
+          ║                                                            ║
+          ║  Project:  {{ project_name }} ({{ project_id }})
+          ║  VCS Root: {{ vcs_root_url }}
+          ║  Format:   Kotlin DSL (Versioned Settings)                 ║
+          ║                                                            ║
+          ║  TeamCity will now sync .teamcity/settings.kts and         ║
+          ║  create 6 build configurations automatically.              ║
+          ╚══════════════════════════════════════════════════════════════╝

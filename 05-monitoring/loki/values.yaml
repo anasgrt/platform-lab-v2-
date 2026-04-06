@@ -1,0 +1,36 @@
+# =============================================================================
+# Loki Stack values — Platform Lab
+# =============================================================================
+
+loki:
+  persistence:
+    enabled: false  # Use emptyDir for lab; PVC for production
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+promtail:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+  config:
+    clients:
+      - url: http://loki:3100/loki/api/v1/push
+    snippets:
+      # Add namespace and pod labels to log entries
+      pipelineStages:
+        - docker: {}
+        - match:
+            selector: '{job="default/promtail"}'
+            stages: []
+
+grafana:
+  enabled: false  # Already installed via kube-prometheus-stack

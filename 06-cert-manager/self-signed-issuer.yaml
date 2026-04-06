@@ -1,0 +1,52 @@
+# =============================================================================
+# Self-Signed ClusterIssuer for lab environment
+# =============================================================================
+# In production, replace this with:
+# - Let's Encrypt (ACME) for public services
+# - Your internal CA (vault-issuer or ca-issuer) for internal services
+# =============================================================================
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-issuer
+spec:
+  selfSigned: {}
+---
+# =============================================================================
+# Example: Internal CA Issuer (production pattern)
+# =============================================================================
+# Step 1: Create a self-signed issuer to bootstrap the CA
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+# Step 2: Create a CA certificate
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: platform-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: "Platform Engineering Lab CA"
+  secretName: platform-ca-secret
+  duration: 87600h  # 10 years
+  renewBefore: 720h # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+---
+# Step 3: Create the actual CA issuer that services will use
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: platform-ca-issuer
+spec:
+  ca:
+    secretName: platform-ca-secret

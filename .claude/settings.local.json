@@ -1,0 +1,8 @@
+{
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:www.notion.so)",
+      "Bash(find /Users/anasalhamd/training/platform-lab-v2 -type f ! -path '*/.vagrant/*' ! -path '*/.git/*' -exec wc -l {} +)"
+    ]
+  }
+}

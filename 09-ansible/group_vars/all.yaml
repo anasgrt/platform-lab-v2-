@@ -1,0 +1,20 @@
+# =============================================================================
+# Variables for TeamCity project setup
+# =============================================================================
+
+# TeamCity connection
+teamcity_url: "http://192.168.56.30:8111"
+teamcity_admin_user: "admin"
+teamcity_admin_password: "SuperAdmin@123"
+
+# Project settings
+project_name: "Claims Processor"
+project_id: "ClaimsProcessor"
+
+# VCS root (local git repo on TeamCity VM)
+sample_app_path: "/opt/sample-app"
+vcs_root_name: "claims-processor-local"
+vcs_root_url: "/opt/sample-app"
+
+# Build agent
+agent_authorize: true

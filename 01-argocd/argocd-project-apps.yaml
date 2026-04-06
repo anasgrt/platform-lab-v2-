@@ -1,0 +1,76 @@
+# =============================================================================
+# ArgoCD AppProject — Application Teams
+# =============================================================================
+# This project governs all product team applications.
+# Teams can only deploy to their own namespaces.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  description: "Product team applications — dev, staging, and production environments"
+
+  sourceRepos:
+    - '*'
+
+  # Application teams can deploy to dev, staging, production
+  destinations:
+    - namespace: dev
+      server: https://kubernetes.default.svc
+    - namespace: staging
+      server: https://kubernetes.default.svc
+    - namespace: production
+      server: https://kubernetes.default.svc
+
+  # Applications can only manage namespaced resources (no cluster-level)
+  clusterResourceWhitelist: []
+
+  namespaceResourceWhitelist:
+    - group: ''
+      kind: ConfigMap
+    - group: ''
+      kind: Secret
+    - group: ''
+      kind: Service
+    - group: ''
+      kind: ServiceAccount
+    - group: ''
+      kind: PersistentVolumeClaim
+    - group: 'apps'
+      kind: Deployment
+    - group: 'apps'
+      kind: StatefulSet
+    - group: 'apps'
+      kind: ReplicaSet
+    - group: 'batch'
+      kind: Job
+    - group: 'batch'
+      kind: CronJob
+    - group: 'networking.k8s.io'
+      kind: Ingress
+    - group: 'networking.k8s.io'
+      kind: NetworkPolicy
+    - group: 'autoscaling'
+      kind: HorizontalPodAutoscaler
+    - group: 'policy'
+      kind: PodDisruptionBudget
+    - group: 'monitoring.coreos.com'
+      kind: ServiceMonitor
+    - group: 'monitoring.coreos.com'
+      kind: PrometheusRule
+
+  # Deny deleting production resources without approval
+  # (in real setup, use syncWindows for production freeze windows)
+
+  roles:
+    - name: developer
+      description: "Can sync and view apps in dev/staging"
+      policies:
+        - p, proj:apps:developer, applications, get, apps/*, allow
+        - p, proj:apps:developer, applications, sync, apps/*, allow
+
+    - name: deployer
+      description: "Can sync apps to all environments including production"
+      policies:
+        - p, proj:apps:deployer, applications, *, apps/*, allow

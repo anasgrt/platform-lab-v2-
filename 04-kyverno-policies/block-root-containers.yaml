@@ -1,0 +1,50 @@
+# =============================================================================
+# Kyverno ClusterPolicy: Block containers running as root
+# =============================================================================
+# WHY: A container running as root (UID 0) can escape to the host in
+# many container runtime vulnerabilities. runAsNonRoot: true is the
+# simplest and most effective container security control.
+# =============================================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: block-root-containers
+  annotations:
+    policies.kyverno.io/title: Block Root Containers
+    policies.kyverno.io/category: Pod Security
+    policies.kyverno.io/description: >-
+      Containers must set securityContext.runAsNonRoot to true, either
+      at the pod level or the container level.
+spec:
+  # Start with "Audit" — switch to "Enforce" after teams fix violations
+  validationFailureAction: Audit
+  background: true
+  rules:
+    - name: check-run-as-non-root
+      match:
+        any:
+          - resources:
+              kinds:
+                - Deployment
+                - StatefulSet
+              namespaces:
+                - dev
+                - staging
+                - production
+      validate:
+        message: >-
+          Containers must set securityContext.runAsNonRoot: true.
+          Set it at the pod level (spec.template.spec.securityContext.runAsNonRoot)
+          or on each container (spec.template.spec.containers[].securityContext.runAsNonRoot).
+        anyPattern:
+          - spec:
+              template:
+                spec:
+                  securityContext:
+                    runAsNonRoot: true
+          - spec:
+              template:
+                spec:
+                  containers:
+                    - securityContext:
+                        runAsNonRoot: true

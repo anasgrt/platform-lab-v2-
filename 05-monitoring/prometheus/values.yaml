@@ -1,0 +1,91 @@
+# =============================================================================
+# kube-prometheus-stack values — Platform Lab
+# =============================================================================
+
+# ── Grafana ────────────────────────────────────────────────────────────────
+grafana:
+  adminPassword: SuperAdmin@123
+  service:
+    type: ClusterIP
+    port: 80
+
+  # Auto-provision Loki as a data source
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      url: http://loki:3100
+      access: proxy
+      isDefault: false
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+  # Enable dashboard sidecar to auto-load dashboards from ConfigMaps
+  sidecar:
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+
+# ── Prometheus ─────────────────────────────────────────────────────────────
+prometheus:
+  prometheusSpec:
+    retention: 7d  # Keep 7 days of metrics in lab
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 2Gi
+
+    # Scrape all ServiceMonitors across all namespaces
+    serviceMonitorSelectorNilUsesHelmValues: false
+    serviceMonitorNamespaceSelector: {}
+    serviceMonitorSelector: {}
+
+    # Scrape all PodMonitors
+    podMonitorSelectorNilUsesHelmValues: false
+    podMonitorNamespaceSelector: {}
+    podMonitorSelector: {}
+
+    # Storage (use emptyDir for lab; PVC for production)
+    storageSpec: {}
+
+# ── Alertmanager ───────────────────────────────────────────────────────────
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+
+# ── Node Exporter ──────────────────────────────────────────────────────────
+nodeExporter:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 32Mi
+    limits:
+      cpu: 200m
+      memory: 64Mi
+
+# ── kube-state-metrics ─────────────────────────────────────────────────────
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi

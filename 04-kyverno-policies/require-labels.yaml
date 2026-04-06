@@ -1,0 +1,42 @@
+# =============================================================================
+# Kyverno ClusterPolicy: Require specific labels on resources
+# =============================================================================
+# WHY: Labels are how we track ownership, cost allocation, and service
+# discovery. Without them, you can't answer "who owns this pod?"
+# =============================================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: require-app-labels
+  annotations:
+    policies.kyverno.io/title: Require Application Labels
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/description: >-
+      Deployments and StatefulSets in application namespaces must include
+      app.kubernetes.io/name and app.kubernetes.io/part-of labels.
+spec:
+  # Start with "Audit" — switch to "Enforce" after teams fix violations
+  validationFailureAction: Audit
+  background: true
+  rules:
+    - name: check-required-labels
+      match:
+        any:
+          - resources:
+              kinds:
+                - Deployment
+                - StatefulSet
+              namespaces:
+                - dev
+                - staging
+                - production
+      validate:
+        message: >-
+          The resource '{{request.object.kind}}/{{request.object.metadata.name}}'
+          is missing required labels. Must include 'app.kubernetes.io/name'
+          and 'app.kubernetes.io/part-of'.
+        pattern:
+          metadata:
+            labels:
+              app.kubernetes.io/name: "?*"
+              app.kubernetes.io/part-of: "?*"

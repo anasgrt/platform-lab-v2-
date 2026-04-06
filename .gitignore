@@ -1,0 +1,7 @@
+# Generated secrets
+scripts/.platform-credentials
+scripts/.node-token
+scripts/.kubeconfig
+
+# Vagrant
+.vagrant/

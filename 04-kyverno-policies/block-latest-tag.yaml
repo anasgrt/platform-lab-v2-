@@ -1,0 +1,67 @@
+# =============================================================================
+# Kyverno ClusterPolicy: Block 'latest' image tags
+# =============================================================================
+# WHY: The 'latest' tag is mutable — it points to whatever was last pushed.
+# This means your deployment is non-reproducible. If you roll back,
+# 'latest' might already point to something new. Always use immutable
+# tags (commit SHA, semantic version, or digest).
+# =============================================================================
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: block-latest-tag
+  annotations:
+    policies.kyverno.io/title: Block Latest Image Tag
+    policies.kyverno.io/category: Best Practices
+    policies.kyverno.io/description: >-
+      Containers must not use the 'latest' tag or omit an image tag
+      in staging and production namespaces. Dev is exempt for convenience.
+spec:
+  validationFailureAction: Enforce
+  background: true
+  rules:
+    - name: require-image-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - Deployment
+                - StatefulSet
+              namespaces:
+                - staging
+                - production
+      validate:
+        message: >-
+          An image tag is required. Image '{{request.object.spec.template.spec.containers[].image}}'
+          is missing a tag. Use a specific version tag (e.g., v1.2.3, commit SHA).
+        pattern:
+          spec:
+            template:
+              spec:
+                containers:
+                  - image: "*:*"
+                =(initContainers):
+                  - image: "*:*"
+    - name: block-latest-tag
+      match:
+        any:
+          - resources:
+              kinds:
+                - Deployment
+                - StatefulSet
+              namespaces:
+                - staging
+                - production
+              # Note: dev allows latest for convenience during development
+      validate:
+        message: >-
+          The 'latest' tag is not allowed. Use a specific version tag
+          (e.g., v1.2.3, commit SHA).
+        pattern:
+          spec:
+            template:
+              spec:
+                containers:
+                  - image: "!*:latest"
+                =(initContainers):
+                  - image: "!*:latest"
